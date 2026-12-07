@@ -246,7 +246,7 @@ private:
     bool locate_soi_marker();
     bool locate_sof_marker();
     bool locate_sos_marker();
-    void init(jpeg_decoder_stream * pStream);
+    bool init(jpeg_decoder_stream * pStream);
     void create_look_ups();
     void fix_in_buffer();
     void transform_mcu(int mcu_row);
@@ -773,7 +773,7 @@ bool jpeg_decoder::stop_decoding(jpgd_status status)
 #else
     m_error_code = JPGD_FAILED;
 #endif
-    free_all_blocks();
+    m_eof_flag = true;
     return false;
 }
 
@@ -1166,7 +1166,7 @@ bool jpeg_decoder::locate_sos_marker()
 
 
 // Reset everything to default/uninitialized state.
-void jpeg_decoder::init(jpeg_decoder_stream *pStream)
+bool jpeg_decoder::init(jpeg_decoder_stream *pStream)
 {
     m_pMem_blocks = nullptr;
     m_error_code = JPGD_SUCCESS;
@@ -1245,7 +1245,8 @@ void jpeg_decoder::init(jpeg_decoder_stream *pStream)
     m_pScan_line_1 = nullptr;
 
     // Ready the input buffer.
-    prep_in_buffer();
+    if (!pStream) return stop_decoding(JPGD_STREAM_READ);
+    if (!prep_in_buffer()) return false;
 
     // Prime the bit buffer.
     m_bits_left = 16;
@@ -1257,6 +1258,8 @@ void jpeg_decoder::init(jpeg_decoder_stream *pStream)
     for (int i = 0; i < JPGD_MAX_BLOCKS_PER_MCU; i++) {
         m_mcu_block_max_zag[i] = 64;
     }
+
+    return true;
 }
 
 #define SCALEBITS 16
@@ -1677,7 +1680,7 @@ int jpeg_decoder::decode(uint8_t* dst)
     if (m_total_lines_left == 0) return JPGD_DONE;
     if (m_mcu_lines_left == 0) {
         if (m_progressive_flag) load_next_row();
-        else if (!decode_next_row()) return JPGD_FAILED;
+        else if (!decode_next_row() || m_error_code) return JPGD_FAILED;
         // Find the EOI marker if that was the last row.
         if (m_total_lines_left <= m_max_mcu_y_size) find_eoi();
         m_mcu_lines_left = m_max_mcu_y_size;
@@ -1911,8 +1914,7 @@ int jpeg_decoder::init_scan()
     if (!locate_sos_marker()) return false;
 
     calc_mcu_block_order();
-    check_huff_tables();
-    if (!check_quant_tables()) return false;
+    if (!check_huff_tables() || !check_quant_tables()) return false;
 
     memset(m_last_dc_val, 0, m_comps_in_frame * sizeof(uint32_t));
 
@@ -2272,8 +2274,7 @@ bool jpeg_decoder::decode_start()
 
 void jpeg_decoder::decode_init(jpeg_decoder_stream *pStream)
 {
-    init(pStream);
-    locate_sof_marker();
+    if (init(pStream)) locate_sof_marker();
 }
 
 
@@ -2287,7 +2288,7 @@ int jpeg_decoder::begin_decoding()
 {
     if (m_ready_flag) return JPGD_SUCCESS;
     if (m_error_code) return JPGD_FAILED;
-    if (!decode_start()) return JPGD_FAILED;
+    if (!decode_start() || m_error_code) return JPGD_FAILED;
     m_ready_flag = true;
 
     return JPGD_SUCCESS;
